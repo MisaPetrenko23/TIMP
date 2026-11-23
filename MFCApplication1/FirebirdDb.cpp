@@ -276,49 +276,94 @@ bool FirebirdDb::QueryInt(const std::string& sql,
     if (!Begin(error)) return false;
 
     isc_stmt_handle stmt = 0;
-    if (isc_dsql_allocate_statement(status_, &db_, &stmt) != 0)
+    auto fail = [&](const std::string& message) -> bool
     {
-        error = "Ошибка выделения запроса: " + StatusMessage();
+        error = message;
+        if (stmt != 0) isc_dsql_free_statement(status_, &stmt, DSQL_drop);
         Rollback();
         return false;
-    }
+    };
+
+    if (isc_dsql_allocate_statement(status_, &db_, &stmt) != 0)
+        return fail("Ошибка выделения запроса: " + StatusMessage());
 
     auto out = MakeSqlda(4);
 
     if (isc_dsql_prepare(status_, &tr_, &stmt,
                          static_cast<short>(sql.size()), sql.c_str(),
                          3, out.get()) != 0)
-    {
-        error = "Ошибка подготовки запроса: " + StatusMessage();
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
-    }
+        return fail("Ошибка подготовки запроса: " + StatusMessage());
 
-    // Параметры для SELECT в этой программе не используются, но поддержка оставлена.
+    // Параметры хранимых процедур передаются через XSQLDA, как и в Execute().
+    auto in = MakeSqlda(static_cast<int>(params.size()) + 1);
+    std::vector<short> indicators;
+    std::vector<std::vector<char>> strBuffers;
+    std::vector<int> intValues;
+    std::vector<double> doubleValues;
+
     if (!params.empty())
     {
-        error = "Параметры SELECT не поддерживаются";
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
+        if (isc_dsql_describe_bind(status_, &stmt, 1, in.get()) != 0)
+            return fail("Ошибка описания параметров: " + StatusMessage());
+
+        if (in->sqld != static_cast<short>(params.size()))
+            return fail("Несовпадение числа параметров SQL (" +
+                        std::to_string(in->sqld) + " и " +
+                        std::to_string(params.size()) + ")");
+
+        indicators.resize(params.size(), 0);
+        strBuffers.reserve(params.size());
+        intValues.reserve(params.size());
+        doubleValues.reserve(params.size());
+
+        for (size_t i = 0; i < params.size(); ++i)
+        {
+            XSQLVAR& v = in->sqlvar[i];
+            v.sqlscale = 0;
+            v.sqlsubtype = 0;
+            v.sqlind = &indicators[i];
+
+            if (std::holds_alternative<std::nullptr_t>(params[i]))
+            {
+                indicators[i] = -1;
+                v.sqltype = SQL_VARYING;
+                v.sqldata = nullptr;
+                v.sqllen = 0;
+            }
+            else if (const auto* s = std::get_if<std::string>(&params[i]))
+            {
+                std::vector<char> buf(2 + s->size(), 0);
+                short strLen = static_cast<short>(std::min<size_t>(s->size(), 32760));
+                std::memcpy(buf.data(), &strLen, sizeof(strLen));
+                if (s->size()) std::memcpy(buf.data() + 2, s->data(), s->size());
+                strBuffers.push_back(std::move(buf));
+
+                v.sqltype = SQL_VARYING;
+                v.sqldata = strBuffers.back().data();
+                v.sqllen = static_cast<short>(2 + s->size());
+            }
+            else if (const auto* n = std::get_if<int>(&params[i]))
+            {
+                intValues.push_back(*n);
+                v.sqltype = SQL_LONG;
+                v.sqldata = reinterpret_cast<char*>(&intValues.back());
+                v.sqllen = sizeof(int);
+            }
+            else if (const auto* d = std::get_if<double>(&params[i]))
+            {
+                doubleValues.push_back(*d);
+                v.sqltype = SQL_DOUBLE;
+                v.sqldata = reinterpret_cast<char*>(&doubleValues.back());
+                v.sqllen = sizeof(double);
+            }
+        }
     }
 
     if (isc_dsql_describe(status_, &stmt, 1, out.get()) != 0)
-    {
-        error = "Ошибка описания результата: " + StatusMessage();
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
-    }
+        return fail("Ошибка описания результата: " + StatusMessage());
 
     if (out->sqld < 1)
-    {
-        error = "Запрос не вернул ни одного столбца";
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
-    }
+        return fail("Запрос не вернул ни одного столбца");
 
     XSQLVAR& col = out->sqlvar[0];
     short indicator = 0;
@@ -339,43 +384,34 @@ bool FirebirdDb::QueryInt(const std::string& sql,
         col.sqllen = sizeof(ISC_INT64);
     }
     else
-    {
-        error = "Запрос вернул не целочисленное значение";
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
-    }
+        return fail("Запрос вернул не целочисленное значение");
 
-    if (isc_dsql_execute(status_, &tr_, &stmt, 1, nullptr) != 0)
-    {
-        error = "Ошибка выполнения запроса: " + StatusMessage();
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        return false;
-    }
+    if (isc_dsql_execute(status_, &tr_, &stmt, 1,
+                         params.empty() ? nullptr : in.get()) != 0)
+        return fail("Ошибка выполнения запроса: " + StatusMessage());
 
     ISC_STATUS rc = isc_dsql_fetch(status_, &stmt, 1, out.get());
     if (rc != 0)
     {
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
         error = (rc == FETCH_END) ? "Запрос не вернул ни одной строки" : StatusMessage();
+        if (stmt != 0) isc_dsql_free_statement(status_, &stmt, DSQL_drop);
+        Rollback();
         return false;
     }
 
     if (indicator == -1)
-    {
-        isc_dsql_free_statement(status_, &stmt, DSQL_drop);
-        Rollback();
-        error = "Запрос вернул NULL";
-        return false;
-    }
+        return fail("Запрос вернул NULL");
 
     value = (baseType == SQL_LONG)
         ? intValue
         : static_cast<int>(int64Value);
 
-    isc_dsql_free_statement(status_, &stmt, DSQL_drop);
+    if (isc_dsql_free_statement(status_, &stmt, DSQL_drop) != 0)
+    {
+        stmt = 0;
+        return fail("Ошибка освобождения запроса: " + StatusMessage());
+    }
+    stmt = 0;
     return Commit(error);
 }
 

@@ -485,16 +485,6 @@ bool CMFCApplication1Dlg::EnsureFileRecord()
     if (!m_db.IsConnected()) return false;
     if (m_nFileDbId != 0) return true;
 
-    std::string error;
-    int fileId = 0;
-    if (!m_db.QueryInt(
-        "SELECT CAST(GEN_ID(GEN_FILES_ID, 1) AS INTEGER) FROM RDB$DATABASE",
-        {}, fileId, error))
-    {
-        ShowDbError(error);
-        return false;
-    }
-
     const std::string fileName = m_strFileNameUtf8.empty()
         ? std::string("manual_input.txt") : m_strFileNameUtf8;
     const std::string fileHash = m_strFileHashUtf8.empty()
@@ -502,10 +492,11 @@ bool CMFCApplication1Dlg::EnsureFileRecord()
     const int fileSize = m_nFileSize > 0
         ? m_nFileSize : static_cast<int>(ToStdStr(m_strPlainText).size());
 
-    if (!m_db.Execute(
-        "INSERT INTO SOURCEFILES (ID, USERID, FILENAME, FILESIZE, FILEHASH) "
-        "VALUES (?, ?, ?, ?, ?)",
-        { fileId, m_nUserId, fileName, fileSize, fileHash }, error))
+    std::string error;
+    int fileId = 0;
+    if (!m_db.QueryInt(
+        "SELECT OUT_ID FROM SP_REGISTER_FILE(?, ?, ?, ?)",
+        { m_nUserId, fileName, fileSize, fileHash }, fileId, error))
     {
         ShowDbError(error);
         return false;
@@ -526,18 +517,8 @@ bool CMFCApplication1Dlg::LogOperation(const std::string& operationType,
     std::string error;
     int operationId = 0;
     if (!m_db.QueryInt(
-        "SELECT CAST(GEN_ID(GEN_OPERATIONS_ID, 1) AS INTEGER) FROM RDB$DATABASE",
-        {}, operationId, error))
-    {
-        ShowDbError(error);
-        return false;
-    }
-
-    if (!m_db.Execute(
-        "INSERT INTO ENCRYPTIONOPERATIONS "
-        "(ID, FILEID, OPERATIONTYPE, SHIFTKEY, STATUS, OPERATIONDATE) "
-        "VALUES (?, ?, ?, ?, 'success', CURRENT_TIMESTAMP)",
-        { operationId, m_nFileDbId, operationType, shift }, error))
+        "SELECT OUT_ID FROM SP_LOG_OPERATION(?, ?, ?)",
+        { m_nFileDbId, operationType, shift }, operationId, error))
     {
         ShowDbError(error);
         return false;
@@ -547,18 +528,9 @@ bool CMFCApplication1Dlg::LogOperation(const std::string& operationType,
     {
         int analysisId = 0;
         if (!m_db.QueryInt(
-            "SELECT CAST(GEN_ID(GEN_ANALYSIS_ID, 1) AS INTEGER) FROM RDB$DATABASE",
-            {}, analysisId, error))
-        {
-            ShowDbError(error);
-            return false;
-        }
-
-        if (!m_db.Execute(
-            "INSERT INTO CRACKANALYSIS "
-            "(ID, OPERATIONID, FOUNDSHIFT, FITNESSSCORE, TEXTLENGTH) "
-            "VALUES (?, ?, ?, ?, ?)",
-            { analysisId, operationId, foundShift, fitnessScore, textLength }, error))
+            "SELECT OUT_ID FROM SP_ADD_CRACK_ANALYSIS(?, ?, ?, ?)",
+            { operationId, foundShift, fitnessScore, textLength },
+            analysisId, error))
         {
             ShowDbError(error);
             return false;
@@ -677,22 +649,8 @@ void CMFCApplication1Dlg::OnBnClickedBtnHistory()
         return;
     }
 
-    // Все столбцы приводятся к VARCHAR — QueryRows работает со строковыми полями.
-    static const std::string sql =
-        "SELECT FIRST 50 "
-        "CAST(O.ID AS VARCHAR(10)), "
-        "U.USERNAME, "
-        "SF.FILENAME, "
-        "O.OPERATIONTYPE, "
-        "CAST(O.SHIFTKEY AS VARCHAR(10)), "
-        "CAST(O.OPERATIONDATE AS VARCHAR(30)), "
-        "CAST(CA.FOUNDSHIFT AS VARCHAR(10)), "
-        "CAST(CA.FITNESSSCORE AS VARCHAR(20)) "
-        "FROM ENCRYPTIONOPERATIONS O "
-        "JOIN SOURCEFILES SF ON SF.ID = O.FILEID "
-        "JOIN USERS U ON U.ID = SF.USERID "
-        "LEFT JOIN CRACKANALYSIS CA ON CA.OPERATIONID = O.ID "
-        "ORDER BY O.ID DESC";
+    // Селективная хранимая процедура инкапсулирует JOIN всех четырёх таблиц.
+    static const std::string sql = "SELECT * FROM SP_GET_OPERATION_HISTORY";
 
     std::vector<std::vector<std::string>> rows;
     std::string error;

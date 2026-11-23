@@ -17,6 +17,19 @@
 
 Связи «один-ко-многим» реализованы внешними ключами. Первичные ключи заполняются триггерами `BEFORE INSERT` из генераторов `GEN_USERS_ID`, `GEN_FILES_ID`, `GEN_OPERATIONS_ID`, `GEN_ANALYSIS_ID`.
 
+## Хранимые процедуры
+
+Вся запись данных и чтение истории вынесены в хранимые процедуры — C++-код не содержит `INSERT` с ручным вызовом `GEN_ID`.
+
+| Процедура | Назначение | Вызов из C++ |
+|---|---|---|
+| `SP_REGISTER_FILE` | Добавляет запись в `SOURCEFILES`, возвращает новый `ID` | `SELECT OUT_ID FROM SP_REGISTER_FILE(?, ?, ?, ?)` |
+| `SP_LOG_OPERATION` | Добавляет запись в `ENCRYPTIONOPERATIONS`, возвращает `ID` операции | `SELECT OUT_ID FROM SP_LOG_OPERATION(?, ?, ?)` |
+| `SP_ADD_CRACK_ANALYSIS` | Добавляет запись в `CRACKANALYSIS`, возвращает `ID` анализа | `SELECT OUT_ID FROM SP_ADD_CRACK_ANALYSIS(?, ?, ?, ?)` |
+| `SP_GET_OPERATION_HISTORY` | Селективная процедура: `JOIN` всех четырёх таблиц, последние 50 операций | `SELECT * FROM SP_GET_OPERATION_HISTORY` |
+
+Параметры передаются через `XSQLDA` (метод `FirebirdDb::QueryInt`), поэтому значения не подставляются в SQL-строку.
+
 ## Воссоздание базы
 
 Из корня репозитория (удалите старый `.fdb`, если он есть):
