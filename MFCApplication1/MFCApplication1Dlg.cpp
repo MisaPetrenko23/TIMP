@@ -365,95 +365,15 @@ inline CString ToCStr(const std::string& str) {
     return CString(wide.c_str());
 }
 
-// MD5 исходных байт файла — для поля SOURCEFILES.FILEHASH.
-std::string Md5Hex(const std::string& data) {
-    std::string result;
-    HCRYPTPROV prov = 0;
-    HCRYPTHASH hash = 0;
-
-    if (!::CryptAcquireContextW(&prov, nullptr, nullptr,
-        PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
-        return result;
-
-    if (!::CryptCreateHash(prov, CALG_MD5, 0, 0, &hash)) {
-        ::CryptReleaseContext(prov, 0);
-        return result;
-    }
-
-    if (data.empty() ||
-        ::CryptHashData(hash,
-            reinterpret_cast<const BYTE*>(data.data()),
-            static_cast<DWORD>(data.size()), 0))
-    {
-        BYTE digest[16]{};
-        DWORD digestLen = sizeof(digest);
-        if (::CryptGetHashParam(hash, HP_HASHVAL, digest, &digestLen, 0)) {
-            static const char* hex = "0123456789abcdef";
-            result.reserve(32);
-            for (BYTE b : digest) {
-                result += hex[b >> 4];
-                result += hex[b & 0x0F];
-            }
-        }
-    }
-
-    if (hash) ::CryptDestroyHash(hash);
-    ::CryptReleaseContext(prov, 0);
-    return result;
-}
-
-// Ищет CAESARCIPHERDB.FDB рядом с EXE, в родительской папке
-// и в вложенной папке сборки x64\Debug.
-std::string FindDatabaseFile() {
-    wchar_t exePath[MAX_PATH]{};
-    const DWORD len = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) return {};
-
-    std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
-    const wchar_t* dbName = L"CAESARCIPHERDB.FDB";
-
-    std::vector<std::filesystem::path> candidates{
-        exeDir / dbName,
-        exeDir.parent_path() / dbName,
-        exeDir.parent_path().parent_path() / dbName, // файл БД лежит в папке проекта
-        exeDir.parent_path() / L"MFCApplication1" / dbName,
-        exeDir.parent_path().parent_path() / L"MFCApplication1" / L"x64" / L"Debug" / dbName,
-        exeDir.parent_path().parent_path() / L"x64" / L"Debug" / dbName,
-    };
-
-    for (const auto& p : candidates) {
-        std::error_code ec;
-        if (std::filesystem::exists(p, ec)) {
-            const auto u8 = std::filesystem::absolute(p, ec).u8string();
-            return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-        }
-    }
-    return {};
-}
-
-// Если рядом с exe лежит папка firebird с встроенным движком — используем её.
-// Это позволяет запускать программу без установленного RedDatabase.
-void PrepareFirebirdEnvironment()
+void CMFCApplication1Dlg::SetAuthenticatedUser(int userId, const CString& userName)
 {
-    wchar_t exePath[MAX_PATH]{};
-    const DWORD len = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH) return;
-
-    const std::filesystem::path exeDir =
-        std::filesystem::path(exePath).parent_path();
-    const std::filesystem::path fbDir = exeDir / L"firebird";
-    std::error_code ec;
-
-    if (std::filesystem::exists(fbDir / L"plugins" / L"engine12.dll", ec)) {
-        ::SetEnvironmentVariableW(L"FIREBIRD", fbDir.c_str());
-    }
+    m_nUserId = userId;
+    m_strUserName = userName;
 }
 
 bool CMFCApplication1Dlg::ConnectDatabase()
 {
-    PrepareFirebirdEnvironment();
-
-    const std::string dbPath = FindDatabaseFile();
+    const std::string dbPath = DatabaseManager::FindDatabaseFile();
     if (dbPath.empty())
     {
         m_strDbStatus = _T("БД CAESARCIPHERDB.FDB не найдена. "
@@ -462,21 +382,26 @@ bool CMFCApplication1Dlg::ConnectDatabase()
     }
 
     std::string error;
-    if (!m_db.Connect(dbPath, "SYSDBA", "masterkey", error))
+    if (!m_db.Connect(dbPath, error))
     {
         m_strDbStatus = ToCStr("БД не подключена: " + error);
         return false;
     }
 
-    int userId = 0;
-    if (!m_db.QueryInt("SELECT FIRST 1 ID FROM USERS ORDER BY ID", {}, userId, error))
+    // Если приложение запущено без окна входа, используем первого пользователя БД.
+    if (m_nUserId <= 0)
     {
-        userId = 1; // Петренко М.Р. — первый пользователь в БД
+        int userId = 0;
+        if (!m_db.GetFirstUserId(userId, error)) userId = 1;
+        m_nUserId = userId;
     }
-    m_nUserId = userId;
+
+    const std::string user = m_strUserName.IsEmpty()
+        ? "ID=" + std::to_string(m_nUserId)
+        : ToStdStr(m_strUserName) + " (ID=" + std::to_string(m_nUserId) + ")";
 
     m_strDbStatus = ToCStr("БД подключена: " + dbPath +
-                           "\nПользователь БД: ID=" + std::to_string(m_nUserId));
+                           "\nПользователь: " + user);
     return true;
 }
 
@@ -488,15 +413,14 @@ bool CMFCApplication1Dlg::EnsureFileRecord()
     const std::string fileName = m_strFileNameUtf8.empty()
         ? std::string("manual_input.txt") : m_strFileNameUtf8;
     const std::string fileHash = m_strFileHashUtf8.empty()
-        ? Md5Hex(ToStdStr(m_strPlainText)) : m_strFileHashUtf8;
+        ? DatabaseManager::Md5Hex(ToStdStr(m_strPlainText)) : m_strFileHashUtf8;
     const int fileSize = m_nFileSize > 0
         ? m_nFileSize : static_cast<int>(ToStdStr(m_strPlainText).size());
 
     std::string error;
     int fileId = 0;
-    if (!m_db.QueryInt(
-        "SELECT OUT_ID FROM SP_REGISTER_FILE(?, ?, ?, ?)",
-        { m_nUserId, fileName, fileSize, fileHash }, fileId, error))
+    if (!m_db.RegisterFile(m_nUserId, fileName, fileSize, fileHash,
+                           fileId, error))
     {
         ShowDbError(error);
         return false;
@@ -516,9 +440,8 @@ bool CMFCApplication1Dlg::LogOperation(const std::string& operationType,
 
     std::string error;
     int operationId = 0;
-    if (!m_db.QueryInt(
-        "SELECT OUT_ID FROM SP_LOG_OPERATION(?, ?, ?)",
-        { m_nFileDbId, operationType, shift }, operationId, error))
+    if (!m_db.LogOperation(m_nFileDbId, operationType, shift,
+                           operationId, error))
     {
         ShowDbError(error);
         return false;
@@ -527,10 +450,8 @@ bool CMFCApplication1Dlg::LogOperation(const std::string& operationType,
     if (operationType == "crack" && foundShift >= 0)
     {
         int analysisId = 0;
-        if (!m_db.QueryInt(
-            "SELECT OUT_ID FROM SP_ADD_CRACK_ANALYSIS(?, ?, ?, ?)",
-            { operationId, foundShift, fitnessScore, textLength },
-            analysisId, error))
+        if (!m_db.AddCrackAnalysis(operationId, foundShift, fitnessScore,
+                                   textLength, analysisId, error))
         {
             ShowDbError(error);
             return false;
@@ -570,7 +491,7 @@ void CMFCApplication1Dlg::OnBnClickedBtnOpen()
             m_strFileNameUtf8 = std::string(
                 reinterpret_cast<const char*>(nameU8.data()), nameU8.size());
             m_nFileSize = static_cast<int>(raw.size());
-            m_strFileHashUtf8 = Md5Hex(raw);
+            m_strFileHashUtf8 = DatabaseManager::Md5Hex(raw);
             m_nFileDbId = 0; // следующий файл — новая запись в БД
 
 			m_strPlainText = ToCStr(raw);
@@ -649,12 +570,11 @@ void CMFCApplication1Dlg::OnBnClickedBtnHistory()
         return;
     }
 
-    // Селективная хранимая процедура инкапсулирует JOIN всех четырёх таблиц.
-    static const std::string sql = "SELECT * FROM SP_GET_OPERATION_HISTORY";
-
-    std::vector<std::vector<std::string>> rows;
+    // История читается через высокоуровневую обёртку (хранимая процедура
+    // SP_GET_OPERATION_HISTORY внутри DatabaseManager).
+    std::vector<DatabaseManager::HistoryRow> rows;
     std::string error;
-    if (!m_db.QueryRows(sql, rows, error))
+    if (!m_db.GetHistory(rows, error))
     {
         ShowDbError(error);
         m_strHistory = ToCStr("Ошибка чтения истории: " + error);
@@ -668,16 +588,14 @@ void CMFCApplication1Dlg::OnBnClickedBtnHistory()
 
     for (const auto& row : rows)
     {
-        if (row.size() < 8) continue;
-
-        history += ToCStr(row[0]) + _T(" | ") +
-                   ToCStr(row[1]) + _T(" | ") +
-                   ToCStr(row[2]) + _T(" | ") +
-                   ToCStr(row[3]) + _T(" | ") +
-                   ToCStr(row[4]) + _T(" | ") +
-                   ToCStr(row[5]) + _T(" | ") +
-                   ToCStr(row[6]) + _T(" | ") +
-                   ToCStr(row[7]) + _T("\r\n");
+        history += ToCStr(row.id) + _T(" | ") +
+                   ToCStr(row.user) + _T(" | ") +
+                   ToCStr(row.file) + _T(" | ") +
+                   ToCStr(row.operation) + _T(" | ") +
+                   ToCStr(row.shift) + _T(" | ") +
+                   ToCStr(row.date) + _T(" | ") +
+                   ToCStr(row.found) + _T(" | ") +
+                   ToCStr(row.fitness) + _T("\r\n");
     }
 
     m_strHistory = history;

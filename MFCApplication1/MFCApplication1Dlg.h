@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "FirebirdDb.h"
+#include "DatabaseManager.h"
 
 
 // Диалоговое окно CMFCApplication1Dlg
@@ -13,6 +13,9 @@ class CMFCApplication1Dlg : public CDialog
 // Создание
 public:
 	CMFCApplication1Dlg(CWnd* pParent = nullptr);	// стандартный конструктор
+
+	// Данные авторизованного пользователя задаются окном входа.
+	void SetAuthenticatedUser(int userId, const CString& userName);
 
 // Данные диалогового окна
 #ifdef AFX_DESIGN_TIME
@@ -59,9 +62,10 @@ private:
 	                  int textLength = 0);
 	void ShowDbError(const std::string& error);
 
-	FirebirdDb m_db;
-	CString     m_strDbStatus;
-	int         m_nUserId{ 0 };
+	DatabaseManager m_db;
+	CString         m_strDbStatus;
+	CString         m_strUserName;
+	int             m_nUserId{ 0 };
 	int         m_nFileDbId{ 0 };
 	int         m_nFileSize{ 0 };
 	std::string m_strFileNameUtf8;

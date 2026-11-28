@@ -6,6 +6,8 @@
 #include "framework.h"
 #include "MFCApplication1.h"
 #include "MFCApplication1Dlg.h"
+#include "LoginDlg.h"
+#include "DatabaseManager.h"
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -60,7 +62,19 @@ BOOL CMFCApplication1App::InitInstance()
 	// например на название организации
 	SetRegistryKey(_T("Локальные приложения, созданные с помощью мастера приложений"));
 
+	// Окно авторизации показывается до главного окна.
+	DatabaseManager::PrepareEnvironment();
+	CLoginDlg login(DatabaseManager::FindDatabaseFile());
+	if (login.DoModal() != IDOK)
+	{
+#if !defined(_AFXDLL) && !defined(_AFX_NO_MFC_CONTROLS_IN_DIALOGS)
+		ControlBarCleanUp();
+#endif
+		return FALSE;
+	}
+
 	CMFCApplication1Dlg dlg;
+	dlg.SetAuthenticatedUser(login.UserId(), login.UserName());
 	m_pMainWnd = &dlg;
 	INT_PTR nResponse = dlg.DoModal();
 	if (nResponse == IDOK)
