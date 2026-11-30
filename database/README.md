@@ -8,12 +8,12 @@
 
 | Таблица | Назначение | Записей |
 |---|---|---:|
-| `USERS` | Пользователи: `ID`, `USERNAME`, `PASSWORDHASH` (SHA-256, 64 HEX), `AVATAR` (BLOB), `CREATEDAT` | 11 |
+| `USERS` | Пользователи: `ID`, `USERNAME`, `PASSWORDHASH` (SHA-256, 64 HEX), `AVATAR` (BLOB), `CREATEDAT` | 12 |
 | `SOURCEFILES` | Загруженные файлы: `ID`, `USERID` (FK → `USERS`), `FILENAME`, `FILESIZE`, `FILEHASH` (MD5, 32 HEX) | 15 |
 | `ENCRYPTIONOPERATIONS` | Операции: `ID`, `FILEID` (FK → `SOURCEFILES`), `OPERATIONTYPE`, `SHIFTKEY`, `STATUS`, `OPERATIONDATE` | 25 |
 | `CRACKANALYSIS` | Результаты взлома: `ID`, `OPERATIONID` (FK → `ENCRYPTIONOPERATIONS`), `FOUNDSHIFT`, `FITNESSSCORE`, `TEXTLENGTH` | 10 |
 
-**Итого: 61 запись.**
+**Итого: 62 записи.**
 
 Связи «один-ко-многим» реализованы внешними ключами. Первичные ключи заполняются триггерами `BEFORE INSERT` из генераторов `GEN_USERS_ID`, `GEN_FILES_ID`, `GEN_OPERATIONS_ID`, `GEN_ANALYSIS_ID`.
 
@@ -54,4 +54,4 @@ FROM RDB$DATABASE;
 $sql | & 'C:\Program Files\RedDatabase\isql.exe' -user SYSDBA -password masterkey 'MFCApplication1\CAESARCIPHERDB.FDB'
 ```
 
-Ожидаемый результат: `11`, `15`, `25`, `10`.
+Ожидаемый результат: `12`, `15`, `25`, `10`.
